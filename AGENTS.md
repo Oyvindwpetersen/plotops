@@ -239,6 +239,8 @@ plotops.savefig(fig, "figure_name", folder=out_dir, figsize=layout["figsize"])
 
 This keeps export sizing and formatting consistent.
 
+Keep DPI at its default value unless the user explicitly asks to change it. Use `openfile=True` by default when calling `plotops.savefig(...)`.
+
 ## Return Types and Outputs
 
 ### `plotops.layout(...)`
