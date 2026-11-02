@@ -195,6 +195,41 @@ fig_out = plotops.plot_timefreq(
 
 This keeps the same legend/layout behavior as `plotxy()` while internally building one time row and one positive-frequency FFT row per signal. In practice, `plot_timefreq()` supports the common `plotxy()` options such as `labels`, `color`, `linestyle`, `linewidth`, `legend`, `layout_kwargs`, and `suptitle`, and adds time/frequency-specific arguments such as `time_xlabel`, `freq_xlabel`, `fft_ylabel`, `time_xlim`, `freq_xlim`, and `ylog_freq`.
 
+## Existing legends with `finish()`
+
+`finish()` keeps axis legends by default (`axis_legend="keep"`) for backward
+compatibility. To replace them with only the shared legend above the active axes,
+declare the complete desired content explicitly:
+
+```python
+# For the reproduction where the legend contains only plotted artists:
+handles, labels = ax.get_legend_handles_labels()
+plotops.finish(
+    fig, axes,
+    axis_legend="replace",
+    legend_handles=handles,
+    legend_labels=labels,
+    cursor=False,
+    interactive=False,
+)
+```
+
+For custom/proxy entries, retain and pass the original handles and labels used
+in `ax.legend(...)`, including any tuples, and supply custom handlers through
+`legend_kwargs={"handler_map": ...}` when needed. Axis collection alone does not
+recover proxy entries. Explicit content is authoritative: entries you omit will
+not appear in the replacement. Replacement requires both lists when axis legends
+exist and rejects empty content; it never assumes equivalence from label text.
+Explicit entries with identical labels are retained.
+
+Only legends on active axes are removed, after the shared legend is successfully
+created. Repeated calls refresh the single legend owned by `finish()` for that
+figure, preserving unrelated user-created figure legends. Pass the explicit
+content again on subsequent calls to retain proxies. `legend=False` leaves all
+existing legends untouched. `savefig()` preserves and styles both legend types;
+its warning explains the replacement option and can be ignored when both types
+are intentional.
+
 ## Examples
 
 The example scripts live in [examples](examples):
