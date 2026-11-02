@@ -156,7 +156,10 @@ def savefig(
     if axis_legends and fig_legends:
         print(
             'Warning: figure contains both axis-level and figure-level legends. '
-            'savefig() styled both; verify the exported legend layout.'
+            'savefig() preserved and styled both. To request only a shared legend, '
+            "call finish(..., axis_legend='replace', legend_handles=handles, "
+            'legend_labels=labels) with all desired entries, including proxies. '
+            'If both are intentional, no action is needed.'
         )
 
     # --- panel labels only for export ---

@@ -160,7 +160,8 @@ def subplot(nh, nw,
         Optional axis limits. Scalars/tuples are broadcast to all axes.
     grid : bool | list of bool
         Grid visibility per axis. Scalars are broadcast to all axes. Enabled
-        grid lines are drawn behind plotted data.
+        grid lines are drawn behind plotted data in black with alpha 0.15
+        and linewidth 0.5 points.
 
     Returns
     -------
@@ -282,6 +283,8 @@ def subplot(nh, nw,
         if ylim_list[idx] is not None:
             ax.set_ylim(ylim_list[idx])
         ax.set_axisbelow(True)
+        ax.tick_params(axis='both', grid_color='black', grid_alpha=0.15,
+                       grid_linewidth=0.5)
         ax.grid(bool(grid_list[idx]))
 
     axes = np.asarray(axes_flat, dtype=object).reshape(nh, nw)
@@ -368,6 +371,7 @@ def finish(
     legend_handles=None,
     legend_labels=None,
     legend_kwargs=None,
+    axis_legend='keep',
     tight=True,
     xlim=None,
     ylog=False,
@@ -387,12 +391,22 @@ def finish(
     axes : array-like of Axes
         Axes returned from `subplot(...)` or a compatible collection.
     legend : bool
-        Add a figure-level legend gathered from the axes.
+        Add or replace the figure-level legend owned by finish(). False
+        leaves all existing legends untouched. Other figure legends are preserved.
     legend_handles, legend_labels : list, optional
         Explicit legend content. If omitted, handles/labels are collected
         from the axes and deduplicated by label.
     legend_kwargs : dict, optional
         Forwarded to `fig.legend(...)`.
+    axis_legend : {'keep', 'replace'}
+        Keep existing axis legends by default (backward compatible). 'replace'
+        removes legends on active axes only after creating the shared legend.
+        When axis legends exist, replacement requires both legend_handles and
+        legend_labels, declaring the complete desired content, including proxies
+        and custom entries. Rendered legend handles cannot reliably recover the
+        originals; matching label text does not establish equivalence. Pass any
+        custom handlers through legend_kwargs['handler_map']. Empty replacement
+        content is rejected. Ignored when legend=False.
     tight : bool
         Apply `axistight(...)` / visible-range y-tightening to active axes.
     xlim : tuple | list of tuple | None
@@ -432,6 +446,24 @@ def finish(
 
     active_axes = axes_flat[:n_active]
     inactive_axes = axes_flat[n_active:]
+
+    axis_legends = []
+    if legend:
+        if axis_legend not in ('keep', 'replace'):
+            raise ValueError("axis_legend must be 'keep' or 'replace'")
+        if axis_legend == 'replace':
+            from matplotlib.legend import Legend
+            axis_legends = [child for ax in active_axes
+                            for child in ax.get_children()
+                            if isinstance(child, Legend)]
+            if axis_legends and (legend_handles is None or legend_labels is None):
+                raise ValueError(
+                    "axis_legend='replace' requires explicit legend_handles and "
+                    "legend_labels containing all desired entries, including "
+                    "custom/proxy entries; use axis_legend='keep' to retain both."
+                )
+            if axis_legends and len(legend_handles) == 0:
+                raise ValueError('Cannot replace axis legends with empty legend content')
 
     def _set_visible_y_limits(ax, frac, ylog_axis=False):
         xlim_current = ax.get_xlim()
@@ -568,6 +600,23 @@ def finish(
                 frameon=True,
                 **legend_kwargs
             )
+            if axis_legends and len(legend_artist.get_texts()) != len(legend_labels):
+                legend_artist.remove()
+                raise ValueError(
+                    'Replacement legend omitted entries; provide supported handles '
+                    "and any required legend_kwargs['handler_map']. Existing "
+                    'legends were preserved.'
+                )
+
+        # Only remove our previous legend after successful construction. Never
+        # infer ownership from content, labels, or placement.
+        previous = getattr(fig, '_plotops_finish_legend', None)
+        if previous is not None and previous in fig.legends:
+            previous.remove()
+        fig._plotops_finish_legend = legend_artist
+        if legend_artist is not None:
+            for axis_artist in axis_legends:
+                axis_artist.remove()
 
     if interactive:
         size(fig)
