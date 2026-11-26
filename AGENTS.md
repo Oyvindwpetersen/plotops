@@ -98,6 +98,8 @@ Use this pattern when:
 
 Pass shared axis settings such as `xlabel`, `ylabel`, `xlog`, `ylog`, `xlim`, `ylim`, and `grid` directly into `plotops.subplots(...)` when available, instead of setting them afterwards axis by axis. Then call `plotops.finish(...)` after custom plotting to apply the standard post-plot behavior that `plotxy()` would otherwise handle automatically, such as axis tightening, figure-level legend placement, hiding unused padded axes, cursor hookup, and interactive helpers.
 
+Prefer setting logarithmic scales through `plotops` arguments over using Matplotlib's `semilogx()`, `semilogy()`, or `loglog()`. Use `xlog=True` for a logarithmic x-axis, `ylog=True` for a logarithmic y-axis, or both for log-log plots. For custom line plots, pass these options to `plotops.subplots(...)` and draw with `ax.plot(x, y)`.
+
 `plotops.subplots(...)` accepts layout options inside its `layout_kwargs` dictionary. This differs from the high-level plotting functions, where `layout_kwargs` is the already computed dictionary returned by `plotops.layout(...)`.
 
 For `plotops.subplot(...)` and `plotops.subplots(...)`, treat `ylabel` as supporting exactly these shapes:
