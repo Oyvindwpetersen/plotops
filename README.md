@@ -132,7 +132,7 @@ Use the explicit `layout()` + `subplot()` form when the layout dictionary must b
 
 ```python
 layout = plotops.layout(2, 1)
-axes, fig, _ = plotops.subplot(2, 1, layout=layout)
+axes, fig = plotops.subplot(2, 1, layout=layout)
 ```
 
 The name `layout_kwargs` has two related uses in the API:
@@ -161,6 +161,8 @@ For `xlim` and `ylim`, pass `None` for automatic limits, one numeric `(min, max)
 | Matrix-style 3D input | `plotops.plot3d()` |
 | Custom artists or mixed plot types | `plotops.subplots()` + `plotops.finish()` |
 | Inspected, reused, or shared layout | `plotops.layout()` + `plotops.subplot()` + `plotops.finish()` |
+
+For a standard comparison with one subplot per signal and one line per source, use `plotops.multiplot()`. Pass each source as a `(signals, samples)` array and supply per-source colors and line styles directly. Use a manual plotting loop only when the comparison requires behavior that `multiplot()` and its returned handles cannot provide.
 
 ## Closing Figures
 
