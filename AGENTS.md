@@ -211,14 +211,11 @@ Do not confuse that high-level use with `plotops.subplots(layout_kwargs={...})`,
 
 This is preferred over relying on default spacing when writing project code that should stay visually consistent.
 
-### Prefer `multiplot()` for repeated comparison plots
+### Use `multiplot()` for standard source comparisons
 
-If the plot is fundamentally:
-- same kind of x-axis
-- same signals across datasets
-- one legend for several sources
+When each subplot shows one signal and each source contributes one line to that subplot, use `plotops.multiplot()`. Write a manual `ax.plot(...)` loop for this pattern only when a specific plotting requirement cannot be met with `multiplot()` and its returned handles.
 
-then prefer `plotops.multiplot()` over manual loops.
+For source arrays shaped `(samples, signals)`, pass `source[window].T` for each source in `y_list`. Set per-source colors and line styles with `color` and `linestyle`. Calculations over the full record can use the original arrays independently of the plotted window.
 
 `plotops.multiplot()` also supports one x-array per subplot row when a wrapper or caller needs different x-values in different rows.
 
@@ -266,8 +263,10 @@ Use this dict as configuration input for subplot creation and saving.
 Returns:
 
 ```python
-axes, fig, pos = plotops.subplot(...)
+axes, fig, pos = plotops.subplot(..., return_pos=True)
 ```
+
+By default, use `axes, fig = plotops.subplot(...)`.
 
 Where:
 - `axes` is a 2D NumPy object array of matplotlib axes handles with shape `(nrow, ncol)`
@@ -392,7 +391,7 @@ When creating or updating plotting code in this repository:
 
 1. Prefer `plotops` over ad hoc matplotlib layout code.
 2. Prefer `plotops.layout()` for reproducible figure dimensions.
-3. Prefer `plotops.multiplot()` for standard comparison plots.
+3. Use `plotops.multiplot()` for standard source comparison plots. Reserve manual line-plot loops for requirements the high-level API cannot meet.
 4. Prefer `plotops.plot_timefreq()` for standard time-and-FFT comparison plots.
 5. Prefer `plotops.subplots()` when custom axes-by-axes plotting is needed.
 6. Use explicit `plotops.layout()` + `plotops.subplot()` when the layout must be inspected, reused for export, or shared across figures.

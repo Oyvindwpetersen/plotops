@@ -324,7 +324,7 @@ def plotxy_old(
         nrows = int(np.ceil((i1 - i0) / ncols))
 
         fig_layout = layout_kwargs if layout_kwargs is not None else figure.layout(nrows, ncols)
-        axes, fig, _ = figure.subplot(nrows, ncols, **(fig_layout or {}))
+        axes, fig = figure.subplot(nrows, ncols, **(fig_layout or {}))
 
         axes = np.atleast_1d(axes)
         figs.append(fig)

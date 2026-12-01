@@ -305,7 +305,7 @@ def plotxy(
         )[i0:i1] + [None] * n_pad
         ylabel_fig = ylabel[i0:i1] + [None] * n_pad
 
-        axes, fig, _ = figure.subplot(
+        axes, fig = figure.subplot(
             nrows,
             ncols,
             layout=fig_layout,
