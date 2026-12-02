@@ -134,6 +134,7 @@ def subplot(nh, nw,
             xlim=None,
             ylim=None,
             grid=True,
+            return_pos=False,
             **kwargs):
     '''
     MATLAB-equivalent tight_subplot using absolute normalized gaps and margins.
@@ -162,12 +163,14 @@ def subplot(nh, nw,
         Grid visibility per axis. Scalars are broadcast to all axes. Enabled
         grid lines are drawn behind plotted data in black with alpha 0.15
         and linewidth 0.5 points.
+    return_pos : bool, default False
+        Include the normalized subplot rectangles as a third return value.
 
     Returns
     -------
     axes : ndarray of Axes, shape (nh, nw)
     fig  : matplotlib.figure.Figure
-    pos  : list of [left, bottom, width, height]
+    pos  : list of [left, bottom, width, height], returned when return_pos=True
     '''
 
     # -------------------------------------------------
@@ -289,7 +292,9 @@ def subplot(nh, nw,
 
     axes = np.asarray(axes_flat, dtype=object).reshape(nh, nw)
 
-    return axes, fig, pos
+    if return_pos:
+        return axes, fig, pos
+    return axes, fig
 
 
 def subplots(
@@ -352,6 +357,7 @@ def subplots(
         nrow,
         ncol,
         layout=fig_layout,
+        return_pos=True,
         **subplot_kwargs
     )
 
