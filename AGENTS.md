@@ -400,6 +400,7 @@ When creating or updating plotting code in this repository:
 9. Use `plotops.close()` when a workflow should explicitly release figures.
 10. Keep labels, units, and legend names explicit.
 11. Preserve returned handles (`fig`, `axes`, `fig_out`) when later code may need editing, annotations, or saving.
+12. Assume scripts run in Spyder with the Qt backend. Omit explicit display calls and backend checks used only to show figures.
 
 ## When Not to Use `plotops`
 
