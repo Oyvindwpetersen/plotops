@@ -118,6 +118,15 @@ def _normalize_subplot_ylabels(ylabel, nh, nw):
 
 #%%
 
+def _subplot_figure(fig, layout):
+    if fig is None:
+        fig = plt.figure()
+    if 'figsize' in layout:
+        height, width = layout['figsize']
+        fig.set_size_inches(width / 2.54, height / 2.54, forward=True)
+    return fig
+
+
 def subplot(nh, nw,
             layout=None,
             *,
@@ -181,23 +190,11 @@ def subplot(nh, nw,
         marg_h = layout.get('marg_h', marg_h)
         marg_w = layout.get('marg_w', marg_w)
 
-        # Optional: apply figure size automatically
-        if 'figsize' in layout:
-            h_cm, w_cm = layout['figsize']
-            if fig is None:
-                import matplotlib.pyplot as plt
-                fig = plt.figure()
-            cm = 1 / 2.54
-            fig.set_size_inches(w_cm * cm, h_cm * cm, forward=True)
-
     # -------------------------------------------------
     # Normalize inputs (unchanged logic)
     # -------------------------------------------------
     import numpy as np
-    import matplotlib.pyplot as plt
-
-    if fig is None:
-        fig = plt.figure()
+    fig = _subplot_figure(fig, layout if isinstance(layout, dict) else {})
 
     if np.isscalar(gap):
         gap = (gap, gap)
@@ -245,11 +242,6 @@ def subplot(nh, nw,
         y -= gap[0]
 
     n_axes = len(axes_flat)
-    xlog_list = _to_n(xlog, n_axes, 'xlog')
-    ylog_list = _to_n(ylog, n_axes, 'ylog')
-    xlim_list = _to_n_with_limit_pair(xlim, n_axes, 'xlim', allow_none=True)
-    ylim_list = _to_n_with_limit_pair(ylim, n_axes, 'ylim', allow_none=True)
-    grid_list = _to_n(grid, n_axes, 'grid')
     ylabel_list = _normalize_subplot_ylabels(ylabel, nh, nw)
 
     if xlabel is None:
@@ -272,6 +264,20 @@ def subplot(nh, nw,
                 if idx // nw == nh - 1:
                     xlabel_list[idx] = xlabel
 
+    _style_subplot_axes(axes_flat, xlabel_list, ylabel_list, xlog, ylog, xlim, ylim, grid)
+    axes = np.asarray(axes_flat, dtype=object).reshape(nh, nw)
+    if return_pos:
+        return axes, fig, pos
+    return axes, fig
+
+
+def _style_subplot_axes(axes_flat, xlabel_list, ylabel_list, xlog, ylog, xlim, ylim, grid):
+    n_axes = len(axes_flat)
+    xlog_list = _to_n(xlog, n_axes, 'xlog')
+    ylog_list = _to_n(ylog, n_axes, 'ylog')
+    xlim_list = _to_n_with_limit_pair(xlim, n_axes, 'xlim', allow_none=True)
+    ylim_list = _to_n_with_limit_pair(ylim, n_axes, 'ylim', allow_none=True)
+    grid_list = _to_n(grid, n_axes, 'grid')
     for idx, ax in enumerate(axes_flat):
         if xlog_list[idx]:
             ax.set_xscale('log')
@@ -290,8 +296,101 @@ def subplot(nh, nw,
                        grid_linewidth=0.5)
         ax.grid(bool(grid_list[idx]))
 
-    axes = np.asarray(axes_flat, dtype=object).reshape(nh, nw)
 
+def _mosaic_edges(count, weights, extent, gap, spans):
+    """Guide positions from the leading margin, including a trailing gap."""
+    weights = np.ones(count) if weights is None else np.asarray(weights, dtype=float)
+    if weights.shape != (count,) or not np.all(np.isfinite(weights) & (weights > 0)):
+        raise ValueError(f'Expected {count} positive finite guide weights')
+    # Full-width (or full-height) cuts separate independently sized bands.
+    cuts = np.ones(count + 1, dtype=bool)
+    for start, stop in spans:
+        cuts[start + 1:stop] = False
+    # Keep explicit weight changes proportional after subtracting gutters,
+    # including where a panel in another row or column spans the cut.
+    cuts[1:-1] |= weights[:-1] != weights[1:]
+    boundaries = np.flatnonzero(cuts)
+    available = extent - gap * (len(boundaries) - 2)
+    if not np.isfinite(available) or available <= 0 or gap < 0:
+        raise ValueError('Invalid gap or insufficient space inside margins')
+    cumulative = np.r_[0., np.cumsum(weights)]
+    edges = np.empty(count + 1)
+    offset = 0.
+    for start, stop in zip(boundaries[:-1], boundaries[1:]):
+        band_weight = cumulative[stop] - cumulative[start]
+        band_size = available * band_weight / cumulative[-1]
+        # Including one trailing gap makes equal spans equal in size, even
+        # when neighboring columns break at different guide rows.
+        fraction = (cumulative[start:stop + 1] - cumulative[start]) / band_weight
+        edges[start:stop + 1] = offset + fraction * (band_size + gap)
+        offset = edges[stop]
+    return edges
+
+
+def subplot_mosaic(mosaic, layout=None, *, gap=0.05, marg_h=0.1, marg_w=0.05,
+                   weight_h=None, weight_w=None, fig=None, xlabel=None, ylabel=None,
+                   xlog=False, ylog=False, xlim=None, ylim=None, grid=True,
+                   return_pos=False):
+    """Create one axes per named rectangle in a 2-D mosaic ('.' is empty).
+
+    Rows run top to bottom. Weights apply to guide rows and columns. Gap
+    (vertical, horizontal), marg_h (bottom, top), and marg_w (left, right)
+    use figure fractions. A plotops.layout dictionary overrides these
+    values and supplies the figure size in centimeters.
+
+    Return (axes_by_name, fig), optionally followed by a dictionary of
+    normalized [left, bottom, width, height] rectangles. Per-panel settings
+    follow first appearance in row-major order. A scalar xlabel labels
+    panels touching the bottom edge.
+    """
+    if isinstance(mosaic, (str, bytes)):
+        raise ValueError('Expected a rectangular 2-D mosaic')
+    rows = list(mosaic)
+    if not rows or any(isinstance(row, (str, bytes)) for row in rows):
+        raise ValueError('Expected a nonempty rectangular 2-D mosaic')
+    rows = [list(row) for row in rows]
+    nh, nw = len(rows), len(rows[0])
+    if not nw or any(len(row) != nw for row in rows):
+        raise ValueError('Expected a nonempty rectangular 2-D mosaic')
+    cells = {}
+    for i, row in enumerate(rows):
+        for j, name in enumerate(row):
+            if name != '.':
+                cells.setdefault(name, []).append((i, j))
+
+    bounds = {}
+    for name, points in cells.items():
+        ii, jj = zip(*points)
+        top, bottom = min(ii), max(ii) + 1
+        left, right = min(jj), max(jj) + 1
+        if len(points) != (bottom - top) * (right - left):
+            raise ValueError(f'Panel {name!r} must fill a single rectangle')
+        bounds[name] = (top, bottom, left, right)
+
+    layout = {} if layout is None else layout
+    gh, gw = _as_pair(layout.get('gap', gap))
+    mb, mt = _as_pair(layout.get('marg_h', marg_h))
+    ml, mr = _as_pair(layout.get('marg_w', marg_w))
+    y = _mosaic_edges(nh, weight_h, 1 - mb - mt, gh,
+                      ((t, b) for t, b, l, r in bounds.values()))
+    x = _mosaic_edges(nw, weight_w, 1 - ml - mr, gw,
+                      ((l, r) for t, b, l, r in bounds.values()))
+    pos = {}
+    for name, (top, bottom, left, right) in bounds.items():
+        width = x[right] - x[left] - gw
+        height = y[bottom] - y[top] - gh
+        if min(width, height) <= 0:
+            raise ValueError(f'Margins and gaps leave no space for panel {name!r}')
+        pos[name] = [ml + x[left], 1 - mt - y[bottom] + gh, width, height]
+
+    fig = _subplot_figure(fig, layout)
+    axes = {name: fig.add_axes(rect) for name, rect in pos.items()}
+    if isinstance(xlabel, (list, tuple, np.ndarray)):
+        xlabels = _to_n(xlabel, len(axes), 'xlabel')
+    else:
+        xlabels = [xlabel if bottom == nh else None for _, bottom, _, _ in bounds.values()]
+    _style_subplot_axes(axes.values(), xlabels, _to_n(ylabel, len(axes), 'ylabel'),
+                        xlog, ylog, xlim, ylim, grid)
     if return_pos:
         return axes, fig, pos
     return axes, fig
