@@ -2,7 +2,7 @@
 
 import numpy as np
 import matplotlib.pyplot as plt
-import mplcursors
+from matplotlib.colors import is_color_like
 import matplotlib.ticker as mticker
 
 from . import misc
@@ -21,12 +21,22 @@ def plotxy(
     linewidth=(0.8,),
     marker=(None,),
     alpha=(1.0,),
-    xlabel='x',
+    xlabel=None,
     ylabel=None,
     suptitle='',
     xlog=False,
     ylog=False,
     xlim=None,
+    ylim=None,
+    grid=None,
+    sharex=False,
+    sharey=False,
+    signal_axis=0,
+    axes=None,
+    finish=True,
+    tight='auto',
+    interactive=True,
+    fig_layout=None,
     legend=True,
     cursor=True,
     ncols=None,
@@ -44,6 +54,16 @@ def plotxy(
         One shared 1D x-array per source, or one x-array per subplot row.
     y_list : array-like or list
         One 1D/2D y-array per source, or one y-array per subplot row.
+    signal_axis : {0, 1}
+        Use 1 for (samples, signals) sources.
+    axes : Axes or array, optional
+        Existing axes, one per signal in row-major order. A vector is a column.
+    finish : bool
+        Set False to add artists before calling plotops.finish(result).
+    fig_layout, layout_kwargs : dict, optional
+        Supply a computed layout or options for layout(), respectively.
+    sharex, sharey : bool or 'row', 'col', 'all', 'none'
+        Link limits and scales within each figure.
     labels : list of str, optional
     ncols : int, optional
     return_all : bool, optional
@@ -58,16 +78,6 @@ def plotxy(
     # -------------------------------------------------
     # helpers
     # -------------------------------------------------
-
-    def _to_n(x, n, name):
-        if isinstance(x, (str, bytes)) or not isinstance(x, (list, tuple)):
-            return [x] * n
-        x = list(x)
-        if len(x) == 1:
-            return x * n
-        if len(x) != n:
-            raise ValueError(f'{name} length ({len(x)}) must be 1 or {n}')
-        return x
 
     def _is_rowwise_x(x, nrow):
         if isinstance(x, np.ndarray):
@@ -116,59 +126,13 @@ def plotxy(
 
         return x_rows
 
-    def _set_visible_y_limits(ax, frac, ylog_axis=False):
-        xlim_current = ax.get_xlim()
-        xlo, xhi = sorted(xlim_current)
-        ymins = []
-        ymaxs = []
-
-        for line in ax.lines:
-            if not line.get_visible():
-                continue
-
-            xdata = np.asarray(line.get_xdata(orig=False))
-            ydata = np.asarray(line.get_ydata(orig=False))
-
-            if xdata.size == 0 or ydata.size == 0:
-                continue
-
-            mask = np.isfinite(xdata) & np.isfinite(ydata)
-            mask &= (xdata >= xlo) & (xdata <= xhi)
-
-            if ylog_axis:
-                mask &= ydata > 0
-
-            if not np.any(mask):
-                continue
-
-            y_visible = ydata[mask]
-            ymins.append(np.min(y_visible))
-            ymaxs.append(np.max(y_visible))
-
-        if not ymins:
-            return
-
-        ymin = min(ymins)
-        ymax = max(ymaxs)
-
-        if ymin == ymax:
-            delta = 0.05 * abs(ymin) if ymin != 0 else 1.0
-            ymin -= delta
-            ymax += delta
-            if ylog_axis and ymin <= 0:
-                ymin = min(y for y in [min(ymins), ymax / 10] if y > 0)
-
-        ylim = figure._expand_limits((ymin, ymax), frac, log=ylog_axis)
-        ax.set_ylim(ylim)
-
-    # -------------------------------------------------
-    # normalize inputs
-    # -------------------------------------------------
-    
     if not isinstance(y_list, (list, tuple)):
         y_list = [y_list]
     
+    y_list = _orient_sources(y_list, signal_axis)
     y_rows_list = [_normalize_y_source(y) for y in y_list]
+    if not y_rows_list or not y_rows_list[0]:
+        raise ValueError('Provide at least one source and signal')
     n_source = len(y_rows_list)
     
     # Handle missing x_list
@@ -243,196 +207,116 @@ def plotxy(
 
     if labels is None:
         labels = [str(j + 1) for j in range(n_source)]
+    elif isinstance(labels, str):
+        labels = [labels]
     if len(labels) != n_source:
-        raise ValueError(
-            f'labels length ({len(labels)}) must match number of sources ({n_source})'
-        )
-
-    if ylabel is None:
-        ylabel = [f'$y_{i+1}$' for i in range(n_signal)]
-    if isinstance(ylabel, str):
-        ylabel=[ylabel]
-    if len(ylabel) != n_signal:
-        raise ValueError(
-            f'ylabel length ({len(ylabel)}) must match number of rows ({n_signal})'
-        )
+        raise ValueError(f'Expected {n_source} source labels')
 
     if color is None:
         color = misc.color(n_source)
-    
-    linestyle = _to_n(linestyle, n_source, 'linestyle')
-    linewidth = _to_n(linewidth, n_source, 'linewidth')
-    marker = _to_n(marker, n_source, 'marker')
-    alpha = _to_n(alpha, n_source, 'alpha')
+    elif is_color_like(color):
+        color = [color] * n_source
+    styles = {
+        key: figure._to_n(value, n_source, key)
+        for key, value in dict(color=color, linestyle=linestyle, linewidth=linewidth,
+                               marker=marker, alpha=alpha).items()
+    }
 
-    if len(color) != n_source:
-        raise ValueError(f'color length ({len(color)}) must match number of sources')
-    
-    # -------------------------------------------------
-    # subplot layout logic
-    # -------------------------------------------------
-
+    if ncols is not None and (not isinstance(ncols, (int, np.integer)) or ncols < 1):
+        raise ValueError('ncols must be a positive integer')
+    target = None
+    if axes is not None:
+        if fig_layout is not None or layout_kwargs is not None:
+            raise ValueError('Existing axes already have a layout')
+        target = np.asarray(axes, dtype=object)
+        if target.ndim > 2 or target.size != n_signal:
+            raise ValueError(f'Expected one existing axis per signal ({n_signal})')
+        if target.ndim < 2:
+            target = target.reshape(-1, ncols or 1)
+        if ncols is not None and target.shape[1] != ncols:
+            raise ValueError('Existing grid does not match ncols')
+        ncols = target.shape[1]
+        if len(set(target.flat)) != n_signal or len({ax.figure for ax in target.flat}) != 1:
+            raise ValueError('Provide distinct axes belonging to one figure')
     if ncols is None:
         ncols = 1
 
-    max_rows_per_fig = 6 if ncols == 1 else n_signal
-    max_figs = 8
+    if ylabel is None:
+        ylabel = [f'$y_{i+1}$' if target is None else None for i in range(n_signal)]
+    ylabel = figure._to_n(ylabel, n_signal, 'ylabel')
+    xlogs = figure._to_n(xlog, n_signal, 'xlog')
+    ylogs = figure._to_n(ylog, n_signal, 'ylog')
+    xlimits = figure._to_n_with_limit_pair(xlim, n_signal, 'xlim', allow_none=True)
+    ylimits = figure._to_n_with_limit_pair(ylim, n_signal, 'ylim', allow_none=True)
+    if grid is None and target is None:
+        grid = True
+    grids = figure._to_n(grid, n_signal, 'grid')
 
-    figs = []
-    axes_all = []
-    lines_all = []
-
-    n_figs = int(np.ceil(n_signal / max_rows_per_fig))
-    if n_figs > max_figs:
-        print('Warning: more than 8 figures requested. Truncating output.')
-        n_figs = max_figs
-
-    for f in range(n_figs):
-        i0 = f * max_rows_per_fig
-        i1 = min((f + 1) * max_rows_per_fig, n_signal)
-        nrows = int(np.ceil((i1 - i0) / ncols))
-
-        # Avoid recomputing layout if provided
-        fig_layout = layout_kwargs if layout_kwargs is not None else figure.layout(nrows, ncols)
-        n_axes = nrows * ncols
-        n_active = i1 - i0
-        n_pad = n_axes - n_active
-
-        xlog_fig = _to_n(xlog, n_signal, 'xlog')[i0:i1] + [False] * n_pad
-        ylog_fig = _to_n(ylog, n_signal, 'ylog')[i0:i1] + [False] * n_pad
-        xlim_fig = figure._to_n_with_limit_pair(
-            xlim, n_signal, 'xlim', allow_none=True
-        )[i0:i1] + [None] * n_pad
-        ylabel_fig = ylabel[i0:i1] + [None] * n_pad
-
-        axes, fig = figure.subplot(
-            nrows,
-            ncols,
-            layout=fig_layout,
-            xlabel=xlabel,
-            ylabel=ylabel_fig,
-            xlog=xlog_fig,
-            ylog=ylog_fig,
-            xlim=xlim_fig,
-            grid=True,
-        )
-        axes_flat = np.asarray(axes, dtype=object).reshape(-1)
-
-        figs.append(fig)
-        axes_all.append(axes)
-
-        legend_handles = []
-        per_fig_lines = []
-
-        for local_i, global_i in enumerate(range(i0, i1)):
-            ax = axes_flat[local_i]
-            ax_lines = []
-
-            for j in range(n_source):
-                x_row = x_rows_list[j][global_i]
-                h, = ax.plot(
-                    x_row,
-                    y_rows_list[j][global_i],
-                    color=color[j],
-                    linestyle=linestyle[j],
-                    linewidth=linewidth[j],
-                    marker=marker[j],
-                    alpha=alpha[j],
-                    label=labels[j],
-                    **plot_kwargs
-                )
-                ax_lines.append(h)
-
-                if global_i == 0:
-                    legend_handles.append(h)
-
-            if xlim_fig[local_i] is None:
-                axes_to_tighten = ('x', 'ylog') if ylog_fig[local_i] else ('x', 'y')
-                figure.axistight(ax, p=(0, 0.05), axes=axes_to_tighten)
-            else:
-                ax.set_xlim(xlim_fig[local_i])
-                _set_visible_y_limits(ax, 0.05, ylog_axis=ylog_fig[local_i])
-
-            if cursor:
-                mplcursors.cursor(ax, hover=False)
-
-            per_fig_lines.append(ax_lines)
-
-        for ax in axes_flat[n_active:]:
-            ax.set_visible(False)
-
-        if suptitle != '':
-            fig.suptitle(suptitle, fontweight='bold', fontsize=10)
-
-        if legend:
-            legend_kwargs = legend_kwargs or {}
-            
-            # Reorder legend to row-wise
-            ncol = min(n_source, 5)
-            n = len(labels)
-            nrow = int(np.ceil(n / ncol))
-            
-            order = []
-            for c in range(ncol):
-                for r in range(nrow):
-                    idx = r * ncol + c
-                    if idx < n:
-                        order.append(idx)
-            
-            legend_handles = [legend_handles[i] for i in order]
-            legend_labels = [labels[i] for i in order]
-            
-            # 1. Get the boundaries of your subplots
-            right_edge = max(ax.get_position().x1 for ax in fig.axes)
-            top_edge = max(ax.get_position().y1 for ax in fig.axes)
-        
-            # 2. Define your small vertical gap (e.g., 1% of figure height)
-            vertical_gap = 0.02
-            
-            fig.legend(
-                legend_handles,
-                legend_labels,
-                # 'lower right' pins the BOTTOM-RIGHT corner of the legend.
-                # This ensures it sits ABOVE the plot and grows LEFT.
-                loc='lower right',
-                bbox_to_anchor=(right_edge, top_edge + vertical_gap),
-                bbox_transform=fig.transFigure,
-                ncol=ncol,
-                columnspacing=1.0,   # Distance between the 2 items (default is 2.0)
-                handlelength=1.5,    # Length of the colored lines (default is 2.0)
-                handletextpad=0.5,   # Distance between line and its text (default is 0.8)
-                borderaxespad=0,     # Keeps the right edge flush
-                frameon=True,
-                **legend_kwargs
+    per_page = 6 if ncols == 1 and target is None else n_signal
+    pages = []
+    for start in range(0, n_signal, per_page):
+        stop = min(start + per_page, n_signal)
+        count = stop - start
+        nrows = (count + ncols - 1) // ncols
+        pad = nrows * ncols - count
+        section = slice(start, stop)
+        if target is None:
+            page_xlabel = 'x' if xlabel is None else xlabel
+            if isinstance(xlabel, (list, tuple)) and len(xlabel) == n_signal and n_signal != ncols:
+                page_xlabel = list(xlabel[section]) + [None] * pad
+            out = figure.subplots(
+                nrows, ncols, fig_layout=fig_layout, layout_kwargs=layout_kwargs,
+                xlabel=page_xlabel, ylabel=ylabel[section] + [None] * pad,
+                xlog=xlogs[section] + [False] * pad, ylog=ylogs[section] + [False] * pad,
+                xlim=xlimits[section] + [None] * pad, ylim=ylimits[section] + [None] * pad,
+                grid=grids[section] + [False] * pad, sharex=sharex, sharey=sharey,
             )
+        else:
+            fig = target.flat[0].figure
+            figure._share_axes(target, sharex, sharey)
+            xlabels = [None] * count
+            if xlabel is not None:
+                if isinstance(xlabel, (list, tuple)) and len(xlabel) == count:
+                    xlabels = list(xlabel)
+                else:
+                    xlabels[-ncols:] = figure._to_n(xlabel, ncols, 'xlabel')
+            figure._style_subplot_axes(target.flat, xlabels, ylabel, xlogs, ylogs,
+                                       xlimits, ylimits, grids)
+            out = dict(fig=fig, axes=target, layout=getattr(fig, '_plotops_layout', None),
+                       pos=[list(ax.get_position().bounds) for ax in target.flat], legend=None)
 
-        figure.size(fig)
-        figure.log_toggle(fig, key='l')
-        figure.enable_popout(fig, key='p')
+        line_grid = np.full((nrows, ncols, n_source), None, dtype=object)
+        lines = []
+        for local, i in enumerate(range(start, stop)):
+            ax = out['axes'].flat[local]
+            row = []
+            for j in range(n_source):
+                style = {key: values[j] for key, values in styles.items()}
+                line, = ax.plot(x_rows_list[j][i], y_rows_list[j][i],
+                                label=labels[j], **style, **plot_kwargs)
+                row.append(line)
+            line_grid[divmod(local, ncols)] = row
+            lines.append(row)
 
-        lines_all.append(per_fig_lines)
+        out.update(lines=lines, line_grid=line_grid, meta=dict(
+            n_source=n_source, n_signal=n_signal, n_active=count, ncols=ncols,
+            ylog=ylog, labels=labels, ylabel=ylabel, signal_axis=signal_axis,
+        ))
+        options = dict(legend=legend, legend_kwargs=legend_kwargs, tight=tight,
+                       cursor=cursor, interactive=interactive, suptitle=suptitle)
+        out['meta']['finish_kwargs'] = options
+        if finish:
+            figure.finish(out)
+        pages.append(out)
 
-
-    fig_out={
-        'fig': figs[0],
-        'axes': axes_all[0],
-        'lines': lines_all[0],
-        'meta': {
-            'n_source': n_source,
-            'n_signal': n_signal,
-            'ncols': ncols,
-            'ylog': ylog,
-            'labels': labels,
-            'ylabel': ylabel
-        }
-    }
-
+    result = pages[0]
+    if len(pages) > 1:
+        result['other_pages'] = pages[1:]
     if return_all:
-        fig_out['figs'] = figs
-        fig_out['axes_all'] = axes_all
-        fig_out['lines_all'] = lines_all
-
-    return fig_out
+        result['figs'] = [page['fig'] for page in pages]
+        result['axes_all'] = [page['axes'] for page in pages]
+        result['lines_all'] = [page['lines'] for page in pages]
+    return result
 
 
 def plot_timefreq(
@@ -445,6 +329,7 @@ def plot_timefreq(
     linewidth=(0.8,),
     marker=(None,),
     alpha=(1.0,),
+    signal_axis=0,
     time_xlabel='t [s]',
     freq_xlabel='f [Hz]',
     ylabel=None,
@@ -480,7 +365,9 @@ def plot_timefreq(
     if not isinstance(y_list, (list, tuple)):
         y_list = [y_list]
 
-    y_list = [_to_2d(y) for y in y_list]
+    y_list = [_to_2d(y) for y in _orient_sources(y_list, signal_axis)]
+    if not y_list or len({y.shape[0] for y in y_list}) != 1:
+        raise ValueError('All time series sources must have the same signal count')
     n_source = len(y_list)
 
     if not isinstance(t_list, (list, tuple)):
@@ -500,13 +387,11 @@ def plot_timefreq(
 
     if ylabel is None:
         ylabel = [f'$y_{i+1}$' for i in range(n_signal)]
-    if isinstance(ylabel, str):
-        ylabel = [ylabel]
+    ylabel = figure._to_n(ylabel, n_signal, 'ylabel')
 
     if fft_ylabel is None:
         fft_ylabel = [f'|FFT({lab})|' for lab in ylabel]
-    if isinstance(fft_ylabel, str):
-        fft_ylabel = [fft_ylabel]
+    fft_ylabel = figure._to_n(fft_ylabel, n_signal, 'fft_ylabel')
 
     if color is None:
         color = misc.color(n_source)
@@ -530,8 +415,11 @@ def plot_timefreq(
         y_tf.append(y_rows)
 
     ylabel_tf = [val for pair in zip(ylabel, fft_ylabel) for val in pair]
-    ylog_tf = [val for pair in zip([False] * n_signal, [ylog_freq] * n_signal) for val in pair]
-    xlim_tf = [val for pair in zip([time_xlim] * n_signal, [freq_xlim] * n_signal) for val in pair]
+    ylog_tf = [val for log in figure._to_n(ylog_freq, n_signal, 'ylog_freq')
+               for val in (False, log)]
+    time_limits = figure._to_n_with_limit_pair(time_xlim, n_signal, 'time_xlim', allow_none=True)
+    freq_limits = figure._to_n_with_limit_pair(freq_xlim, n_signal, 'freq_xlim', allow_none=True)
+    xlim_tf = [val for pair in zip(time_limits, freq_limits) for val in pair]
 
     fig_out = plotxy(
         x_tf,
@@ -550,17 +438,32 @@ def plot_timefreq(
         legend=legend,
         cursor=cursor,
         ncols=2,
-        layout_kwargs=layout_kwargs if layout_kwargs is not None else figure.layout(n_signal, 2),
+        layout_kwargs=layout_kwargs,
         legend_kwargs=legend_kwargs,
         **plot_kwargs
     )
 
     fig_out['time_lines'] = fig_out['lines'][0::2]
     fig_out['freq_lines'] = fig_out['lines'][1::2]
+    fig_out['meta']['signal_axis'] = signal_axis
     fig_out['meta']['fft_ylabel'] = fft_ylabel
     fig_out['meta']['ylog_freq'] = ylog_freq
 
     return fig_out
+
+
+def _orient_sources(sources, signal_axis):
+    if signal_axis == 0:
+        return sources  # Includes ragged, row-wise data.
+    if signal_axis != 1:
+        raise ValueError('signal_axis must be 0 or 1')
+    oriented = []
+    for source in sources:
+        y = np.asarray(source)
+        if y.ndim not in (1, 2):
+            raise ValueError('signal_axis=1 requires 1D or 2D source arrays')
+        oriented.append(y.T)
+    return oriented
 
 
 def _to_1d(x):
@@ -597,16 +500,18 @@ def plot3d(x, y, **plotxy_kwargs):
         Output from plotxy.
     """
 
+    if plotxy_kwargs.pop('signal_axis', 0) != 0:
+        raise ValueError('plot3d requires (rows, columns, samples) matrices')
     if isinstance(y, np.ndarray):
         y = [y]
 
-    if not isinstance(y, (list, tuple)):
+    if not isinstance(y, (list, tuple)) or not y:
         raise ValueError('y must be a list (or tuple) of 3D arrays')
 
     y_list = []
     x_list = x
 
-    ncols = None
+    grid_shape = None
 
     for yk in y:
         yk = np.asarray(yk)
@@ -614,7 +519,10 @@ def plot3d(x, y, **plotxy_kwargs):
             raise ValueError('Each element of y must have shape (n1, n2, n3)')
 
         n1, n2, _ = yk.shape
-        ncols = n2 if ncols is None else ncols
+        if grid_shape is not None and (n1, n2) != grid_shape:
+            raise ValueError('All matrices must have the same row and column counts')
+        grid_shape = (n1, n2)
+        ncols = n2
 
         # Flatten this matrix row-by-row
         y2d = misc.matrix_3d_to_2d(yk)   # shape (n1*n2, n3)
@@ -624,14 +532,11 @@ def plot3d(x, y, **plotxy_kwargs):
     # Enforce matrix layout (number of columns = matrix columns)
     plotxy_kwargs.setdefault('ncols', ncols)
     
-    ylabel=misc.labels_2d(n1, n2)
-    plotxy_kwargs.setdefault('ylabel', ylabel)
+    if plotxy_kwargs.get('axes') is None:
+        plotxy_kwargs.setdefault('ylabel', misc.labels_2d(n1, n2))
     
 
-    # Single plotxy call
-    fig_out=plotxy(x_list, y_list, **plotxy_kwargs)
-    
-    return fig_out
+    return plotxy(x_list, y_list, **plotxy_kwargs)
     
 #%%
 

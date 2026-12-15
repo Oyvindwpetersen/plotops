@@ -80,24 +80,88 @@ x2 = np.linspace(0, 10, 400)
 y1 = 20 * np.cos(x1) + 40
 y2 = 20 * np.sin(x2) + 50
 
-fig_layout = plotops.figure.layout(1, 1)
-
-fig_out = plotops.plot.plotxy(
-    [x1, x2],
-    [y1, y2],
+fig_out = plotops.multiplot(
+    [x1, x2], [y1, y2],
     labels=["Case A", "Case B"],
-    suptitle="Main title",
-    layout_kwargs=fig_layout,
+    xlabel="Time [s]", ylabel="Force [N]",
+    layout_kwargs={"subsize": (4, 10)},
 )
 
-plotops.print.savefig(
-    fig_out["fig"],
-    "plot_example_1",
-    ".",
-    figsize=fig_layout["figsize"],
-    formats=["pdf", "png"],
-)
+plotops.savefig(fig_out, "comparison", formats=["pdf", "png"])
 ```
+
+## Moving between standard and custom plots
+
+Start with the simplest call that draws your data. The same result dictionary
+works with `finish()` and `savefig()` throughout.
+
+- **Standard comparison** - `multiplot()` finishes automatically. Use
+  `signal_axis=1` for sources shaped `(samples, signals)`. The default is
+  `(signals, samples)`. Both orientations work with `plot_timefreq()`.
+- **Add a reference or annotation** - defer finishing until all artists exist.
+- **Mix plot types** - create the grid once, draw into a slice with `axes=`,
+  then finish the parent result to collect legend entries across the full grid.
+
+```python
+fig_out = plotops.multiplot(
+    [x1, x2], [y1, y2], labels=["Case A", "Case B"],
+    xlabel="Time [s]", ylabel="Force [N]", finish=False,
+)
+ax = fig_out["axes"][0, 0]
+ax.axhline(60, color="black", linestyle="--", label="Limit")
+plotops.finish(fig_out, legend_kwargs={"frameon": False, "ncol": 3})
+```
+
+For a comparison beside a custom scatter plot, reuse the quickstart arrays.
+
+```python
+fig_out = plotops.subplots(
+    1, 2, sharey="row", xlabel="Time [s]", ylabel="Force [N]",
+)
+axes = fig_out["axes"]
+comparison = plotops.multiplot(
+    [x1, x2], [y1, y2], labels=["Case A", "Case B"],
+    axes=axes[:, 0], finish=False,
+)
+axes[0, 1].scatter(x1[::5], y1[::5], label="Samples")
+plotops.finish(fig_out)
+plotops.savefig(fig_out, "mixed")
+```
+
+Pass one existing axis per signal, all in the same figure. A 1D slice is
+treated as a column by default. Keep both dimensions with `axes[0:1, :]` for a
+row. Existing axes already have a layout. Omit both layout arguments. Use
+`comparison["lines"]` to edit the lines in the slice. See the
+[runnable two-row example](examples/example5.py) for shared time axes and residuals.
+
+![Measured and modeled forces with residuals on the right](examples/mixed_preview.png)
+
+## Options and results
+
+| Option | Behavior |
+|---|---|
+| `layout_kwargs={"subsize": (3, 8)}` | Compute the layout from the actual grid. Sizes use (height, width) in cm. |
+| `fig_layout=layout` | Reuse a dictionary from `plotops.layout()`. Choose one layout argument. Older `layout_kwargs=layout` calls still work. |
+| `sharex`, `sharey` | Use `True` for the whole grid, `"row"` or `"col"` to link within groups, or `False` for independent axes. Linked axes share scales, limits and zoom. Use `sharex="col"` for time and FFT. |
+| `grid`, `xlim`, `ylim` | Apply settings globally or per panel in row-major order. |
+| `color`, `linestyle`, `linewidth` | Pass a single style or one per source. An RGB or RGBA tuple is one color. |
+| `ylabel` | Pass one string or one per signal. Custom grids also accept one per row. |
+| `tight="auto"` | Preserve fixed limits and tighten automatic dimensions. With fixed x-limits, unshared line plots fit visible samples. Use `True` to force autoscaling or `False` to skip it. Limits passed to `finish()` take precedence. |
+| `interactive=False`, `cursor=False` | Skip window sizing and keyboard helpers, and disable data cursors, respectively. |
+
+All grid results contain `fig`, `axes`, `layout`, `pos`, `lines`, `line_grid`,
+`legend` and `meta`. Integrated plots expose the same artist through
+`lines[panel][source]` and `line_grid[row, col, source]`. Padded cells and
+unavailable handles are `None`. Custom artists remain accessible on the axes.
+`finish(fig_out)` updates the result in place. `finish(fig, axes)` also works.
+
+Single-column comparisons split after six signals. Each result represents one
+figure. For subsequent figures iterate over `fig_out.get("other_pages", [])`,
+calling `finish(page)` on each if finishing was deferred. The existing
+`return_all=True` lists remain available.
+
+`savefig(fig_out, name)` uses the result's layout size. An explicit `figsize`
+wins. Bare figures keep the original default size of (10, 16) cm.
 
 ## Manual Plotting
 
@@ -107,8 +171,8 @@ For custom plots with manually added lines, scatter plots, annotations, or mixed
 fig_out = plotops.subplots(
     2, 1,
     layout_kwargs={"subsize": (3.0, 8.0)},
-    xlabel="t [s]",
-    ylabel=["Signal 1", "Signal 2"],
+    xlabel="Time [s]",
+    ylabel=["Case A [N]", "Case B [N]"],
     ylog=False,
     grid=True,
 )
@@ -116,14 +180,10 @@ fig_out = plotops.subplots(
 fig = fig_out["fig"]
 axes = fig_out["axes"]
 
-axes[0, 0].plot(x, y1)
-axes[1, 0].scatter(x, y2)
+axes[0, 0].plot(x1, y1)
+axes[1, 0].scatter(x2, y2)
 
-plotops.finish(
-    fig,
-    axes,
-    suptitle="Main title",
-)
+plotops.finish(fig_out, suptitle="Main title")
 ```
 
 `plotops.finish()` is the recommended way to give custom subplot-based figures the same kind of post-plot behavior that high-level helpers already provide automatically, including axis tightening, figure-level legend placement, hiding unused padded axes, cursor hookup, and interactive figure helpers.
@@ -134,11 +194,6 @@ Use the explicit `layout()` + `subplot()` form when the layout dictionary must b
 layout = plotops.layout(2, 1)
 axes, fig = plotops.subplot(2, 1, layout=layout)
 ```
-
-The name `layout_kwargs` has two related uses in the API:
-
-- `plotops.subplots(layout_kwargs={...})` expects arguments that are forwarded to `plotops.layout()`, such as `{"subsize": (3.0, 8.0)}`.
-- `plotops.multiplot(..., layout_kwargs=layout)` and the other high-level plotting functions expect the already computed dictionary returned by `plotops.layout()`.
 
 For `plotops.subplot(...)` and `plotops.subplots(...)`, `ylabel` supports three explicit forms:
 
@@ -183,15 +238,15 @@ plotops.close(fig_out["fig"])
 For repeated "time on the left, FFT on the right" plots, use `plot_timefreq()`:
 
 ```python
-fig_layout = plotops.layout(2, 2)
+fig_layout = plotops.layout(1, 2)
 
 fig_out = plotops.plot_timefreq(
-    [t_a, t_b],
-    [y_a, y_b],
+    [x1, x2],
+    [y1, y2],
     labels=["Case A", "Case B"],
-    ylabel=["Response 1", "Response 2"],
-    suptitle="Main title",
-    layout_kwargs=fig_layout,
+    ylabel="Force [N]",
+    freq_xlim=(0, 1),
+    fig_layout=fig_layout,
 )
 ```
 
@@ -240,6 +295,7 @@ The example scripts live in [examples](examples):
 - [example2.py](examples/example2.py): surface and isoline plotting
 - [example3.py](examples/example3.py): matrix-style subplot layouts
 - [example4.py](examples/example4.py): 3D matrix plotting
+- [example5.py](examples/example5.py) combines source comparisons with custom residuals
 
 Example outputs:
 

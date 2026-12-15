@@ -85,8 +85,7 @@ axes[0, 0].plot(x, y1)
 axes[1, 0].plot(x, y2)
 
 plotops.finish(
-    fig,
-    axes,
+    fig_out,
     suptitle="Main title",
 )
 ```
@@ -100,7 +99,11 @@ Pass shared axis settings such as `xlabel`, `ylabel`, `xlog`, `ylog`, `xlim`, `y
 
 Prefer setting logarithmic scales through `plotops` arguments over using Matplotlib's `semilogx()`, `semilogy()`, or `loglog()`. Use `xlog=True` for a logarithmic x-axis, `ylog=True` for a logarithmic y-axis, or both for log-log plots. For custom line plots, pass these options to `plotops.subplots(...)` and draw with `ax.plot(x, y)`.
 
-`plotops.subplots(...)` accepts layout options inside its `layout_kwargs` dictionary. This differs from the high-level plotting functions, where `layout_kwargs` is the already computed dictionary returned by `plotops.layout(...)`.
+Use `layout_kwargs={...}` for layout options and `fig_layout=layout` for a computed layout in all grid helpers. Pass only one. The low-level `subplot()` uses `layout=layout`.
+
+For mixed plots use `multiplot(..., finish=False)`, add artists and call `plotops.finish(fig_out)`. To populate part of an existing grid, pass `axes=fig_out["axes"][:, 0], finish=False` with no layout arguments and finish the parent result. See `examples/example5.py`.
+
+Use `sharex` or `sharey` with True, "row" or "col" to link compatible panels. Prefer `sharex="col"` for time and FFT comparisons. Default tightening respects fixed limits. Use `tight=True` only to force autoscaling.
 
 For `plotops.subplot(...)` and `plotops.subplots(...)`, treat `ylabel` as supporting exactly these shapes:
 - a single string for all axes
@@ -136,7 +139,7 @@ fig_out = plotops.multiplot(
     xlabel="t [s]",
     ylabel=["Response 1", "Response 2"],
     suptitle="Main title",
-    layout_kwargs=layout,
+    fig_layout=layout,
 )
 ```
 
@@ -160,7 +163,7 @@ fig_out = plotops.plot_timefreq(
     labels=["Case A", "Case B"],
     ylabel=["Response 1", "Response 2"],
     suptitle="Main title",
-    layout_kwargs=layout,
+    fig_layout=layout,
 )
 ```
 
@@ -179,7 +182,7 @@ fig_out = plotops.plot3d(
     [A, B],
     xlabel="f [Hz]",
     labels=["Measured", "Model"],
-    layout_kwargs=plotops.layout(2, 3),
+    fig_layout=plotops.layout(2, 3),
 )
 ```
 
@@ -205,9 +208,9 @@ layout = plotops.layout(nrow, ncol)
 
 Pass it forward as:
 - `layout=layout` to `plotops.subplot(...)`
-- `layout_kwargs=layout` to `plotops.multiplot(...)`, `plotops.plot_timefreq(...)`, or `plotops.plot3d(...)`
+- `fig_layout=layout` to `plotops.multiplot(...)`, `plotops.plot_timefreq(...)`, or `plotops.plot3d(...)`
 
-Do not confuse that high-level use with `plotops.subplots(layout_kwargs={...})`, where the dictionary contains arguments that will be forwarded to `plotops.layout(...)`.
+Use `layout_kwargs={...}` to let the plotting function calculate the grid dimensions.
 
 This is preferred over relying on default spacing when writing project code that should stay visually consistent.
 
@@ -215,7 +218,7 @@ This is preferred over relying on default spacing when writing project code that
 
 When each subplot shows one signal and each source contributes one line to that subplot, use `plotops.multiplot()`. Write a manual `ax.plot(...)` loop for this pattern only when a specific plotting requirement cannot be met with `multiplot()` and its returned handles.
 
-For source arrays shaped `(samples, signals)`, pass `source[window].T` for each source in `y_list`. Set per-source colors and line styles with `color` and `linestyle`. Calculations over the full record can use the original arrays independently of the plotted window.
+For source arrays shaped `(samples, signals)`, pass `source[window]` for each source in `y_list` and set `signal_axis=1`. Set per-source colors and line styles with `color` and `linestyle`. Calculations over the full record can use the original arrays independently of the plotted window.
 
 `plotops.multiplot()` also supports one x-array per subplot row when a wrapper or caller needs different x-values in different rows.
 
@@ -233,7 +236,7 @@ explicitly in repository code. Do not rely on generic defaults like `x`, `y_1`, 
 Use:
 
 ```python
-plotops.savefig(fig, "figure_name", folder=out_dir, figsize=layout["figsize"])
+plotops.savefig(fig_out, "figure_name", folder=out_dir)
 ```
 
 This keeps export sizing and formatting consistent.
@@ -241,6 +244,8 @@ This keeps export sizing and formatting consistent.
 Keep DPI at its default value unless the user explicitly asks to change it. Use `openfile=True` by default when calling `plotops.savefig(...)`.
 
 ## Return Types and Outputs
+
+Grid results share `fig`, `axes`, `layout`, `pos`, `lines`, `line_grid`, `legend` and `meta`. Use `line_grid[row, col, source]` for integrated plots. Custom plots leave line handles as None. `finish(fig_out)` updates the result in place. `savefig(fig_out, ...)` uses its layout size unless `figsize` is explicit.
 
 ### `plotops.layout(...)`
 
@@ -426,14 +431,13 @@ fig_out = plotops.multiplot(
     labels=labels,
     xlabel=xlabel,
     ylabel=ylabel,
-    layout_kwargs=layout,
+    fig_layout=layout,
 )
 
 plotops.savefig(
-    fig_out["fig"],
+    fig_out,
     filename,
     folder=folder,
-    figsize=layout["figsize"],
 )
 ```
 
@@ -459,8 +463,7 @@ axes = fig_out["axes"]
 # custom plotting on `axes`
 
 plotops.finish(
-    fig,
-    axes,
+    fig_out,
     suptitle=suptitle,
 )
 ```

@@ -34,7 +34,7 @@ def savefig(
     fig,
     filename,
     folder='.',
-    figsize=(10, 16),
+    figsize=None,
     formats=('pdf',),
     label_size=10,
     title_size=12,
@@ -55,8 +55,8 @@ def savefig(
 
     Parameters
     ----------
-    fig : matplotlib.figure.Figure
-        Figure handle.
+    fig : matplotlib.figure.Figure or dict
+        Figure handle or plotops result. A result supplies its layout size.
     filename : str
         Base filename without extension.
     folder : str
@@ -94,6 +94,13 @@ def savefig(
     panel_weight : str
         Font weight for panel labels (default: semibold).
     """
+
+    if isinstance(fig, dict):
+        if figsize is None:
+            figsize = (fig.get('layout') or {}).get('figsize')
+        fig = fig['fig']
+    if figsize is None:
+        figsize = (10, 16)
 
     # --- ensure formats iterable ---
     if isinstance(formats, str):

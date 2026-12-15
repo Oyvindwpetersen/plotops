@@ -51,7 +51,9 @@ pip-log.txt
 pip-delete-this-directory.txt
 
 # Unit test / coverage reports
-/tests/
+/tests/*
+!/tests/test_workflows.py
+!/tests/test_subplot_ylabel.py
 htmlcov/
 .tox/
 .nox/

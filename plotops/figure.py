@@ -121,6 +121,8 @@ def _normalize_subplot_ylabels(ylabel, nh, nw):
 def _subplot_figure(fig, layout):
     if fig is None:
         fig = plt.figure()
+    if layout:
+        fig._plotops_layout = layout
     if 'figsize' in layout:
         height, width = layout['figsize']
         fig.set_size_inches(width / 2.54, height / 2.54, forward=True)
@@ -143,6 +145,7 @@ def subplot(nh, nw,
             xlim=None,
             ylim=None,
             grid=True,
+            sharex=False, sharey=False,
             return_pos=False,
             **kwargs):
     '''
@@ -264,11 +267,30 @@ def subplot(nh, nw,
                 if idx // nw == nh - 1:
                     xlabel_list[idx] = xlabel
 
-    _style_subplot_axes(axes_flat, xlabel_list, ylabel_list, xlog, ylog, xlim, ylim, grid)
     axes = np.asarray(axes_flat, dtype=object).reshape(nh, nw)
+    _share_axes(axes, sharex, sharey)
+    _style_subplot_axes(axes_flat, xlabel_list, ylabel_list, xlog, ylog, xlim, ylim, grid)
     if return_pos:
         return axes, fig, pos
     return axes, fig
+
+
+def _share_axes(axes, sharex, sharey):
+    """Link limits and scales without changing tick label visibility."""
+    for dim, mode in (('x', sharex), ('y', sharey)):
+        if mode in (False, 'none'):
+            continue
+        if mode not in (True, 'all', 'row', 'col'):
+            raise ValueError(f"share{dim} must be boolean, 'all', 'none', 'row' or 'col'")
+        groups = {}
+        for (row, col), ax in np.ndenumerate(axes):
+            key = row if mode == 'row' else col if mode == 'col' else 0
+            first = groups.setdefault(key, ax)
+            if ax is first:
+                continue
+            siblings = getattr(ax, f'get_shared_{dim}_axes')()
+            if not siblings.joined(ax, first):
+                getattr(ax, f'share{dim}')(first)
 
 
 def _style_subplot_axes(axes_flat, xlabel_list, ylabel_list, xlog, ylog, xlim, ylim, grid):
@@ -291,10 +313,11 @@ def _style_subplot_axes(axes_flat, xlabel_list, ylabel_list, xlog, ylog, xlim, y
             ax.set_xlim(xlim_list[idx])
         if ylim_list[idx] is not None:
             ax.set_ylim(ylim_list[idx])
-        ax.set_axisbelow(True)
-        ax.tick_params(axis='both', grid_color='black', grid_alpha=0.15,
-                       grid_linewidth=0.5)
-        ax.grid(bool(grid_list[idx]))
+        if grid_list[idx] is not None:
+            ax.set_axisbelow(True)
+            ax.tick_params(axis='both', grid_color='black', grid_alpha=0.15,
+                           grid_linewidth=0.5)
+            ax.grid(bool(grid_list[idx]))
 
 
 def _mosaic_edges(count, weights, extent, gap, spans):
@@ -450,7 +473,11 @@ def subplots(
         raise ValueError('Provide either fig_layout or layout_kwargs, not both')
 
     if fig_layout is None:
-        fig_layout = layout(nrow, ncol, **dict(layout_kwargs or {}))
+        # Older high-level calls passed the result of layout() here.
+        if layout_kwargs and 'subsize_cm' in layout_kwargs:
+            fig_layout = layout_kwargs
+        else:
+            fig_layout = layout(nrow, ncol, **dict(layout_kwargs or {}))
 
     axes, fig, pos = subplot(
         nrow,
@@ -465,36 +492,41 @@ def subplots(
         'axes': axes,
         'pos': pos,
         'layout': fig_layout,
+        'lines': None,
+        'line_grid': None,
+        'legend': None,
+        'meta': {},
     }
 
 
 def finish(
     fig,
-    axes,
+    axes=None,
     *,
-    legend=True,
+    legend=None,
     legend_handles=None,
     legend_labels=None,
     legend_kwargs=None,
     axis_legend='keep',
-    tight=True,
+    tight=None,
     xlim=None,
-    ylog=False,
+    ylim=None,
+    ylog=None,
     hide_unused=True,
     n_active=None,
     suptitle=None,
-    cursor=True,
-    interactive=True,
+    cursor=None,
+    interactive=None,
 ):
     """
     Apply standard post-plot finishing for custom subplot workflows.
 
     Parameters
     ----------
-    fig : matplotlib.figure.Figure
-        Target figure.
-    axes : array-like of Axes
-        Axes returned from `subplot(...)` or a compatible collection.
+    fig : Figure or plotops result dictionary
+        Pass a result directly to update its legend and active axes in place.
+    axes : array-like of Axes, optional
+        Required with a bare figure.
     legend : bool
         Add or replace the figure-level legend owned by finish(). False
         leaves all existing legends untouched. Other figure legends are preserved.
@@ -512,13 +544,13 @@ def finish(
         originals; matching label text does not establish equivalence. Pass any
         custom handlers through legend_kwargs['handler_map']. Empty replacement
         content is rejected. Ignored when legend=False.
-    tight : bool
-        Apply `axistight(...)` / visible-range y-tightening to active axes.
-    xlim : tuple | list of tuple | None
-        Optional fixed x-limits per active axis. If provided, visible-range
-        y-limits are recomputed from the plotted line data.
-    ylog : bool | list of bool
-        Log-scale flags for y-axis handling during tightening.
+    tight : 'auto' or bool
+        By default tighten only automatic dimensions. True forces both
+        dimensions to autoscale, False skips tightening.
+    xlim, ylim : pair or sequence of pairs, optional
+        Override limits per active axis, even when tightening is disabled.
+    ylog : bool or sequence, optional
+        Override log padding detection for visible-range line fitting.
     hide_unused : bool
         Hide padded axes after `n_active`.
     n_active : int, optional
@@ -535,6 +567,34 @@ def finish(
     dict
         Metadata and created artists.
     """
+
+    if isinstance(fig, dict):
+        if axes is not None:
+            raise ValueError('Pass a result alone or a figure and axes')
+        out = fig
+        fig, axes = out['fig'], out['axes']
+        if n_active is None:
+            n_active = out['meta'].get('n_active')
+    else:
+        if axes is None:
+            raise ValueError('axes are required with a figure')
+        out = dict(fig=fig, layout=getattr(fig, '_plotops_layout', None),
+                   lines=None, line_grid=None, meta={})
+    options = out['meta'].get('finish_kwargs', {})
+    if tight is None:
+        tight = options.get('tight', 'auto')
+    if legend is None:
+        legend = options.get('legend', True)
+    if interactive is None:
+        interactive = options.get('interactive', True)
+    if cursor is None:
+        cursor = options.get('cursor', True)
+    if legend_kwargs is None:
+        legend_kwargs = options.get('legend_kwargs')
+    if suptitle is None:
+        suptitle = options.get('suptitle')
+    if tight not in ('auto', True, False):
+        raise ValueError("tight must be 'auto', True or False")
 
     axes_arr = np.asarray(axes, dtype=object)
     axes_flat = axes_arr.reshape(-1).tolist()
@@ -577,7 +637,7 @@ def finish(
         ymaxs = []
 
         for line in ax.lines:
-            if not line.get_visible():
+            if not line.get_visible() or line.get_transform() != ax.transData:
                 continue
 
             xdata = np.asarray(line.get_xdata(orig=False))
@@ -612,8 +672,9 @@ def finish(
             if ylog_axis and ymin <= 0:
                 ymin = min(y for y in [min(ymins), ymax / 10] if y > 0)
 
-        ylim = _expand_limits((ymin, ymax), 0.05, log=ylog_axis)
-        ax.set_ylim(ylim)
+        ylim = _expand_limits((ymin, ymax), frac, log=ylog_axis)
+        ax.set_ylim(ylim[::-1] if ax.yaxis_inverted() else ylim)
+        ax._plotops_auto_ylim = ax.get_ylim()
 
     def _collect_legend_entries(ax_list):
         collected = []
@@ -642,23 +703,42 @@ def finish(
         return order
 
     ylog_list = _to_n(ylog, n_active, 'ylog')
-    xlim_list = (
-        _to_n_with_limit_pair(xlim, n_active, 'xlim', allow_none=True)
-        if n_active > 0 else []
-    )
+    xlimits = _to_n_with_limit_pair(xlim, n_active, 'xlim', allow_none=True)
+    ylimits = _to_n_with_limit_pair(ylim, n_active, 'ylim', allow_none=True)
+
+    # Apply group limits before fitting any member of a shared group.
+    if tight is True:
+        for ax in active_axes:
+            ax.set_autoscalex_on(True)
+            ax.set_autoscaley_on(True)
+    for ax, xl, yl in zip(active_axes, xlimits, ylimits):
+        if xl is not None:
+            ax.set_xlim(xl)
+        if yl is not None:
+            ax.set_ylim(yl)
+            ax._plotops_auto_ylim = None
 
     if tight:
-        for i, ax in enumerate(active_axes):
-            if xlim_list[i] is None:
-                axes_to_tighten = ('x', 'ylog') if ylog_list[i] else ('x', 'y')
-                axistight(ax, p=(0, 0.05), axes=axes_to_tighten)
-            else:
-                ax.set_xlim(xlim_list[i])
-                _set_visible_y_limits(ax, 0.05, ylog_axis=ylog_list[i])
+        for ax, log in zip(active_axes, ylog_list):
+            if ax.get_autoscalex_on():
+                ax.margins(x=0)
+            if getattr(ax, '_plotops_auto_ylim', None) == ax.get_ylim():
+                ax.set_autoscaley_on(True)
+            ax._plotops_auto_ylim = None
+            if ax.get_autoscaley_on():
+                ax.margins(y=0.05)
+                # Matplotlib computes the union for shared axes and mixed artists.
+                if (not ax.get_autoscalex_on() and ax.lines and not ax.collections
+                        and not ax.patches and not ax.images
+                        and len(ax.get_shared_y_axes().get_siblings(ax)) == 1):
+                    _set_visible_y_limits(ax, 0.05, ax.get_yscale() == 'log' if log is None else log)
 
     if cursor:
         for ax in active_axes:
-            mplcursors.cursor(ax, hover=False)
+            previous_cursor = getattr(ax, '_plotops_cursor', None)
+            if previous_cursor is not None:
+                previous_cursor.remove()
+            ax._plotops_cursor = mplcursors.cursor(ax, hover=False)
 
     if hide_unused:
         for ax in inactive_axes:
@@ -682,7 +762,9 @@ def finish(
             raise ValueError('legend_handles and legend_labels must have same length')
 
         if len(legend_handles) > 0:
-            ncol = legend_kwargs.pop('ncol', min(len(legend_handles), 5))
+            ncol = legend_kwargs.pop('ncols', legend_kwargs.pop('ncol', min(len(legend_handles), 5)))
+            if ncol < 1:
+                raise ValueError('Legend column count must be positive')
             order = _rowwise_order(len(legend_handles), ncol)
             legend_handles = [legend_handles[i] for i in order]
             legend_labels = [legend_labels[i] for i in order]
@@ -691,9 +773,7 @@ def finish(
             top_edge = max(ax.get_position().y1 for ax in active_axes)
             vertical_gap = legend_kwargs.pop('vertical_gap', 0.02)
 
-            legend_artist = fig.legend(
-                legend_handles,
-                legend_labels,
+            defaults = dict(
                 loc='lower right',
                 bbox_to_anchor=(right_edge, top_edge + vertical_gap),
                 bbox_transform=fig.transFigure,
@@ -703,8 +783,12 @@ def finish(
                 handletextpad=0.5,
                 borderaxespad=0,
                 frameon=True,
-                **legend_kwargs
             )
+            if 'loc' in legend_kwargs:
+                # A custom location should be relative to the whole figure.
+                defaults.pop('bbox_to_anchor')
+            defaults.update(legend_kwargs)
+            legend_artist = fig.legend(legend_handles, legend_labels, **defaults)
             if axis_legends and len(legend_artist.get_texts()) != len(legend_labels):
                 legend_artist.remove()
                 raise ValueError(
@@ -723,17 +807,17 @@ def finish(
             for axis_artist in axis_legends:
                 axis_artist.remove()
 
-    if interactive:
+    if interactive and not getattr(fig, '_plotops_interactive', False):
         size(fig)
         log_toggle(fig, key='l')
         enable_popout(fig, key='p')
+        fig._plotops_interactive = True
 
-    return {
-        'fig': fig,
-        'axes': axes_arr,
-        'active_axes': active_axes,
-        'legend': legend_artist,
-    }
+    if 'pos' not in out:
+        out['pos'] = [list(ax.get_position().bounds) for ax in axes_flat]
+    out.update(axes=axes_arr, active_axes=active_axes,
+               legend=getattr(fig, '_plotops_finish_legend', None))
+    return out
 
 
 def subplot_old(nh, nw,
